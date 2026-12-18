@@ -1,0 +1,92 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata: {name: split}
+spec:
+  params: [{name: configs}]          # space-separated repo paths
+  results: [{name: list, type: array}]
+  steps:
+    - name: split
+      image: alpine:3.20
+      script: |
+        #!/bin/sh
+        echo "$(params.configs)" | tr ' ' '\n' | sed '/^$/d' | sort -u |
+          awk 'BEGIN{printf "["} {printf "%s\"%s\"", (NR>1?",":""), $0} END{printf "]"}' > $(results.list.path)
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata: {name: bake}
+spec:
+  params:
+    - {name: host}
+    - {name: repo-url}
+    - {name: sha}
+    - {name: config}                 # path in the repo, e.g. images/photon/v1.36.1.yaml
+    - {name: out}                    # output folder name, unique per run
+    - {name: dir, default: /mnt/repository}
+  workspaces:
+    - {name: ssh}                    # Secret: username, password, known_hosts
+    - {name: redhat, optional: true} # Secret: username, password (RHEL only)
+  steps:
+    - name: bake
+      image: alpine:3.20
+      script: |
+        #!/bin/sh
+        set -eu
+        apk add -q openssh-client sshpass
+        S=$(workspaces.ssh.path); export SSHPASS=$(cat $S/password)
+        R="sshpass -e ssh -o UserKnownHostsFile=$S/known_hosts $(cat $S/username)@$(params.host)"
+        F=/tmp/$(context.taskRun.name).sh
+        {
+          if [ "$(workspaces.redhat.bound)" = true ]; then
+            echo "export RH_USERNAME='$(cat $(workspaces.redhat.path)/username)' RH_PASSWORD='$(cat $(workspaces.redhat.path)/password)'"
+          fi
+          cat <<'EOS'
+        set -eu
+        cd $(params.dir)
+        mkdir -p cfg && C=cfg/$(context.taskRun.name).yaml
+        curl -fsS $(params.repo-url)/raw/commit/$(params.sha)/$(params.config) -o $C
+        # RHEL registers with Red Hat in a cached layer that goes stale, so start clean
+        case $(params.config) in *rhel*) buildctl prune --all ;; esac
+        flock /tmp/bake.lock vcf kr bake -f $C -o out/$(params.out) --log-format plain
+        EOS
+        } > /tmp/p
+        $R "umask 077; cat > $F" < /tmp/p
+        printf '%s\n' "$SSHPASS" | $R "sudo -S -p '' sh $F; rc=\$?; rm -f $F; exit \$rc"
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata: {name: import}
+spec:
+  params:
+    - {name: host}
+    - {name: out}
+    - {name: library}
+    - {name: dir, default: /mnt/repository}
+  workspaces:
+    - {name: ssh}
+    - {name: vcenter}                # Secret: url, username, password, insecure
+  steps:
+    - name: import
+      image: alpine:3.20
+      script: |
+        #!/bin/sh
+        set -eu
+        apk add -q openssh-client sshpass
+        S=$(workspaces.ssh.path); V=$(workspaces.vcenter.path); export SSHPASS=$(cat $S/password)
+        R="sshpass -e ssh -o UserKnownHostsFile=$S/known_hosts $(cat $S/username)@$(params.host)"
+        F=/tmp/$(context.taskRun.name).sh
+        {
+          echo "export GOVC_URL='$(cat $V/url)' GOVC_USERNAME='$(cat $V/username)' GOVC_PASSWORD='$(cat $V/password)' GOVC_INSECURE='$(cat $V/insecure)'"
+          cat <<'EOS'
+        set -eu
+        cd $(params.dir)/out/$(params.out)
+        for OVA in */*.ova; do
+          N=$(basename $OVA .ova)
+          govc library.rm "/$(params.library)/$N" 2>/dev/null || true
+          govc library.import -n $N $(params.library) $OVA
+        done
+        govc library.ls "/$(params.library)/*"
+        EOS
+        } > /tmp/p
+        $R "umask 077; cat > $F" < /tmp/p
+        printf '%s\n' "$SSHPASS" | $R "sudo -S -p '' sh $F; rc=\$?; rm -f $F; exit \$rc"

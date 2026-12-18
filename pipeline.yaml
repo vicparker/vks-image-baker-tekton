@@ -1,0 +1,42 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata: {name: image-baker}
+spec:
+  params:
+    - {name: repo-url}
+    - {name: sha}
+    - {name: configs}                            # space-separated, e.g. "images/photon/v1.36.1.yaml images/rhel/v1.36.1.yaml"
+    - {name: host, default: build.example.com}   # your build host
+    - {name: library, default: my-library}       # your content library
+  workspaces:
+    - {name: ssh}
+    - {name: vcenter}
+    - {name: redhat, optional: true}
+  tasks:
+    - name: split
+      taskRef: {name: split}
+      params: [{name: configs, value: $(params.configs)}]
+    - name: bake                                 # one TaskRun per config; the build host runs them one at a time
+      taskRef: {name: bake}
+      matrix:
+        params:
+          - name: config
+            value: $(tasks.split.results.list[*])
+      params:
+        - {name: host, value: $(params.host)}
+        - {name: repo-url, value: $(params.repo-url)}
+        - {name: sha, value: $(params.sha)}
+        - {name: out, value: $(context.pipelineRun.name)}
+      workspaces:
+        - {name: ssh, workspace: ssh}
+        - {name: redhat, workspace: redhat}
+    - name: import                               # imports every image this run baked
+      runAfter: [bake]
+      taskRef: {name: import}
+      params:
+        - {name: host, value: $(params.host)}
+        - {name: out, value: $(context.pipelineRun.name)}
+        - {name: library, value: $(params.library)}
+      workspaces:
+        - {name: ssh, workspace: ssh}
+        - {name: vcenter, workspace: vcenter}

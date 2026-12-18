@@ -1,0 +1,23 @@
+# Replace BUILD_HOST with your build host's address. The site repo must be served before a bake.
+apiVersion: imageconfiguration.vmware.com/v1alpha1
+kind: Image
+metadata:
+  name: photon-5-amd64-v${KUBERNETES_VERSION}---${VMWARE_VERSION}
+spec:
+  osSpec: {name: photon, version: "5", image: "photon:5.0"}
+  kubernetesSpec:
+    image: projects.packages.broadcom.com/vsphere/iaas/kubernetes-release/${KUBERNETES_VERSION}/kubernetes-distribution-image:v${KUBERNETES_VERSION}_${VMWARE_VERSION}
+  diskSize: 45Gi
+  repositorySpec:
+    repomds:
+      - {name: Photon Base, baseURL: "https://packages.broadcom.com/photon/5.0/photon_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: Photon Release, baseURL: "https://packages.broadcom.com/photon/5.0/photon_release_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: Photon Updates, baseURL: "https://packages.broadcom.com/photon/5.0/photon_updates_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: Photon Extras, baseURL: "https://packages.broadcom.com/photon/5.0/photon_extras_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: falco, baseURL: "https://download.falco.org/packages/rpm", enabled: true, sslVerify: true, priority: 1}
+      - {name: site, baseURL: "http://BUILD_HOST:8080/site-repo/", enabled: true, sslVerify: false, priority: 1}   # your RPMs, served by nginx on the build host
+  packages:
+    present: [{name: falco}, {name: falco-site-config}, {name: vks-kernel-tuning}]
+  services:
+    - {name: falco-modern-bpf.service, status: enabled}   # the .service suffix is required
+    - {name: vks-sysctl-apply.service, status: enabled}   # re-applies the kernel tuning after /etc/sysctl.conf

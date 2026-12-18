@@ -1,0 +1,7 @@
+#!/bin/sh
+# Installed as /usr/local/bin/apt-get, which comes before /usr/bin in PATH.
+# The Falco package's post-install script otherwise builds a kernel module for the build host's kernel,
+# which fails inside the build container and aborts the whole apt-get install. The Image Baker cannot set
+# environment variables, so this sets the driver choice (modern eBPF, no kernel module) for every apt-get run.
+export FALCO_DRIVER_CHOICE=modern_ebpf FALCO_FRONTEND=noninteractive
+exec /usr/bin/apt-get "$@"

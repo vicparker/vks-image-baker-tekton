@@ -1,0 +1,9 @@
+apiVersion: imageconfiguration.vmware.com/v1alpha1
+kind: Image
+metadata:
+  name: rhel-9-amd64-v${KUBERNETES_VERSION}---${VMWARE_VERSION}
+spec:
+  osSpec: {name: rhel, version: "9", image: "registry.access.redhat.com/ubi9/ubi"}   # needs the redhat Secret
+  kubernetesSpec:
+    image: projects.packages.broadcom.com/vsphere/iaas/kubernetes-release/${KUBERNETES_VERSION}/kubernetes-distribution-image:v${KUBERNETES_VERSION}_${VMWARE_VERSION}
+  diskSize: 45Gi

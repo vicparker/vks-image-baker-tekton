@@ -1,0 +1,62 @@
+# Build host as a VM Service VM. Apply on the Supervisor in your vSphere Namespace after replacing
+# PASSWORD_HASH (openssl passwd -6), VM_IMAGE (an Ubuntu 22.04 cloud image), VM_CLASS and STORAGE_CLASS.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: image-baker-repository}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: STORAGE_CLASS
+  resources: {requests: {storage: 600Gi}}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: image-baker-host-cloud-init}
+stringData:
+  user-data: |
+    #cloud-config
+    hostname: image-baker-host
+    ssh_pwauth: true
+    users:
+      - {name: baker, groups: [sudo, docker], shell: /bin/bash, lock_passwd: false, passwd: "PASSWORD_HASH"}
+    packages: [docker.io, xfsprogs, git, curl, jq, python3-pip, gcc, make, zlib1g-dev]
+    write_files:
+      - path: /etc/systemd/system/buildkit.service
+        content: |
+          [Unit]
+          Description=BuildKit daemon
+          After=network-online.target
+          [Service]
+          ExecStart=/usr/local/bin/buildkitd
+          Restart=always
+          [Install]
+          WantedBy=multi-user.target
+    runcmd:
+      - pip3 install semver jinja2-time
+      - curl -fsSL https://github.com/moby/buildkit/releases/download/v0.21.0/buildkit-v0.21.0.linux-amd64.tar.gz | tar -C /usr/local -xz
+      - curl -fsSL https://github.com/vmware/govmomi/releases/download/v0.56.2/govc_Linux_x86_64.tar.gz | tar -C /usr/local/bin -xz govc
+      - curl -fsSL https://github.com/vmware/open-vmdk/archive/master.tar.gz | tar -C /opt -xz
+      - make -C /opt/open-vmdk-master && make -C /opt/open-vmdk-master install
+      - |
+        for d in $(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}'); do
+          if [ "$(lsblk -n $d | wc -l)" = 1 ] && [ -z "$(blkid -o value -s TYPE $d)" ]; then
+            mkfs.ext4 -L repository $d; mkdir -p /mnt/repository
+            echo "LABEL=repository /mnt/repository ext4 defaults,nofail 0 2" >> /etc/fstab; mount -a; break
+          fi
+        done
+      - systemctl daemon-reload && systemctl enable --now docker buildkit
+      - curl -fsSL https://packages.broadcom.com/artifactory/vcf-distro/vcf-cli/linux/amd64/v9.0.0/vcf-cli.tar.gz | tar -C /tmp -xz
+      - install -m 0555 /tmp/vcf-cli-linux_amd64 /usr/local/bin/vcf
+      - HOME=/root vcf plugin install kubernetes-release --version v3.8.0 < /dev/null
+---
+apiVersion: vmoperator.vmware.com/v1alpha4
+kind: VirtualMachine
+metadata: {name: image-baker-host}
+spec:
+  className: VM_CLASS
+  imageName: VM_IMAGE
+  storageClass: STORAGE_CLASS
+  powerState: PoweredOn
+  advanced: {bootDiskCapacity: 100Gi, defaultVolumeProvisioningMode: Thin}
+  bootstrap: {cloudInit: {rawCloudConfig: {name: image-baker-host-cloud-init, key: user-data}}}
+  volumes:
+    - {name: repository, persistentVolumeClaim: {claimName: image-baker-repository}}

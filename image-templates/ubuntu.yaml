@@ -1,0 +1,9 @@
+apiVersion: imageconfiguration.vmware.com/v1alpha1
+kind: Image
+metadata:
+  name: ubuntu-2404-amd64-v${KUBERNETES_VERSION}---${VMWARE_VERSION}
+spec:
+  osSpec: {name: ubuntu, version: "24.04", image: "ubuntu:24.04"}
+  kubernetesSpec:
+    image: projects.packages.broadcom.com/vsphere/iaas/kubernetes-release/${KUBERNETES_VERSION}/kubernetes-distribution-image:v${KUBERNETES_VERSION}_${VMWARE_VERSION}
+  diskSize: 45Gi

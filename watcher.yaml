@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: watcher}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: watcher}
+rules:
+  - {apiGroups: [""], resources: [configmaps], verbs: [get, create, update, patch]}
+  - {apiGroups: [tekton.dev], resources: [taskruns], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: watcher}
+subjects: [{kind: ServiceAccount, name: watcher}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: watcher}
+---
+apiVersion: tekton.dev/v1
+kind: Task
+metadata: {name: catalog-watch}
+spec:
+  params:
+    - {name: repo-url}                 # Git clone URL, e.g. https://git.example.com/me/image-baker.git
+    - {name: git-user}
+    - {name: registry, default: projects.packages.broadcom.com}
+    - {name: max-new, default: "2"}    # most new releases per run
+    - {name: branch, default: main}    # use another branch to test without starting bakes
+  volumes: [{name: data, emptyDir: {}}]
+  steps:
+    - name: list
+      image: gcr.io/go-containerregistry/crane:debug
+      volumeMounts: [{name: data, mountPath: /data}]
+      script: |
+        #!/busybox/sh
+        set -eu
+        crane catalog $(params.registry) --full-ref | grep iaas/kubernetes-release | grep distribution-image | sort -u > /data/repos
+        : > /data/all
+        for r in $(cat /data/repos); do crane ls $r > /data/t; sed "s#^#$r:#" /data/t >> /data/all; done
+        sort -u /data/all > /data/observed
+        echo "$(wc -l < /data/observed) tags in the catalog"
+    - name: commit
+      image: alpine:3.20
+      env: [{name: TOKEN, valueFrom: {secretKeyRef: {name: git-token, key: token}}}]
+      volumeMounts: [{name: data, mountPath: /data}]
+      script: |
+        #!/bin/sh
+        set -eu
+        apk add -q git kubectl
+        if ! kubectl get cm handled >/dev/null 2>&1; then
+          echo "first run: the current catalog becomes the baseline, nothing is baked"
+          kubectl create cm handled --from-file=tags=/data/observed; exit 0
+        fi
+        kubectl get cm handled -o jsonpath='{.data.tags}' | sort -u > /data/handled
+        comm -13 /data/handled /data/observed | grep -v -- -fips- | sort -V | head -n $(params.max-new) > /data/new || true
+        [ -s /data/new ] || { echo "nothing new"; exit 0; }
+        printf '#!/bin/sh\ncase "$1" in Username*) echo "$USER_NAME";; *) echo "$TOKEN";; esac\n' > /data/ask; chmod +x /data/ask
+        export GIT_ASKPASS=/data/ask USER_NAME=$(params.git-user)
+        git clone -q -b $(params.branch) $(params.repo-url) /data/repo && cd /data/repo
+        while read ref; do
+          tag=${ref##*:}; K=${tag%%_*}; K=${K#v}; B=${tag#*_}      # v1.37.3_vmware.5-vkr.2 -> 1.37.3, vmware.5-vkr.2
+          for t in templates/*.yaml; do
+            os=$(basename $t .yaml); mkdir -p images/$os
+            sed -e "s/\${KUBERNETES_VERSION}/$K/g" -e "s/\${VMWARE_VERSION}/$B/g" $t > images/$os/v$K.yaml
+          done
+          echo "new: $ref"
+        done < /data/new
+        git add images && git -c user.name=watcher -c user.email=watcher@localhost commit -q -m "Add VKr: $(tr '\n' ' ' < /data/new)"
+        git push -q origin HEAD:$(params.branch)
+        cat /data/handled /data/new | sort -u > /data/h2
+        kubectl create cm handled --from-file=tags=/data/h2 --dry-run=client -o yaml | kubectl apply -f -
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: watch-run}
+data:
+  taskrun.yaml: |
+    apiVersion: tekton.dev/v1
+    kind: TaskRun
+    metadata: {generateName: catalog-watch-}
+    spec:
+      taskRef: {name: catalog-watch}
+      serviceAccountName: watcher
+      params:
+        - {name: repo-url, value: https://git.example.com/me/image-baker.git}
+        - {name: git-user, value: me}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: catalog-watch}
+spec:
+  schedule: "0 6 * * *"                # daily, UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: watcher
+          restartPolicy: Never
+          containers:
+            - name: start
+              image: registry.k8s.io/kubectl:v1.31.2
+              args: [create, -f, /run/taskrun.yaml]
+              volumeMounts: [{name: run, mountPath: /run}]
+          volumes: [{name: run, configMap: {name: watch-run}}]

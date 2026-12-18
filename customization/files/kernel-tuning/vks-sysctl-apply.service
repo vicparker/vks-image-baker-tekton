@@ -1,0 +1,15 @@
+[Unit]
+Description=Re-apply Kubernetes kernel tuning after /etc/sysctl.conf
+Documentation=file:///etc/sysctl.d/99-vks-kernel-tuning.conf
+# systemd-sysctl reads /etc/sysctl.conf last, and the VKr base images set fs.inotify.max_user_watches there.
+# Apply our file once more after it, so our values win.
+After=systemd-sysctl.service
+Before=containerd.service kubelet.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/systemd/systemd-sysctl /etc/sysctl.d/99-vks-kernel-tuning.conf
+
+[Install]
+WantedBy=multi-user.target

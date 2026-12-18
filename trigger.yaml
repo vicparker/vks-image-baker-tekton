@@ -1,0 +1,77 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: listener}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: listener}
+subjects: [{kind: ServiceAccount, name: listener}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tekton-triggers-eventlistener-roles}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: listener-NAMESPACE}
+subjects: [{kind: ServiceAccount, name: listener, namespace: NAMESPACE}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tekton-triggers-eventlistener-clusterroles}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: create-runs}
+rules: [{apiGroups: [tekton.dev], resources: [pipelineruns], verbs: [create]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: create-runs}
+subjects: [{kind: ServiceAccount, name: listener}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: create-runs}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata: {name: run-image-baker}
+spec:
+  params: [{name: sha}, {name: repo-url}, {name: configs}]
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata: {generateName: image-baker-push-}
+      spec:
+        pipelineRef: {name: image-baker}
+        timeouts: {pipeline: 4h}
+        params:
+          - {name: sha, value: $(tt.params.sha)}
+          - {name: repo-url, value: $(tt.params.repo-url)}
+          - {name: configs, value: $(tt.params.configs)}
+        workspaces:
+          - {name: ssh, secret: {secretName: build-host}}
+          - {name: vcenter, secret: {secretName: vcenter}}
+          - {name: redhat, secret: {secretName: redhat, optional: true}}
+---
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata: {name: image-baker}
+spec:
+  serviceAccountName: listener
+  resources: {kubernetesResource: {serviceType: LoadBalancer}}
+  triggers:
+    - name: push
+      interceptors:
+        - ref: {name: github}                  # checks the webhook signature; Gitea and GitHub both work
+          params:
+            - {name: secretRef, value: {secretName: webhook, secretKey: token}}
+            - {name: eventTypes, value: [push]}
+        - ref: {name: cel}                     # main branch, and the push touches images/*.yaml
+          params:
+            - name: filter
+              value: >-
+                body.ref == 'refs/heads/main' &&
+                body.commits.exists(c, (c.added + c.modified).exists(f, f.startsWith('images/') && f.endsWith('.yaml')))
+            - name: overlays
+              value:
+                - key: configs
+                  expression: >-
+                    body.commits.map(c, (c.added + c.modified).filter(f, f.startsWith('images/') && f.endsWith('.yaml')).join(' ')).join(' ')
+      bindings:
+        - {name: sha, value: $(body.head_commit.id)}
+        - {name: repo-url, value: $(body.repository.html_url)}
+        - {name: configs, value: $(extensions.configs)}
+      template: {ref: run-image-baker}

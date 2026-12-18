@@ -1,0 +1,19 @@
+# The base image carries the Falco drop-in, the kernel tuning files and an apt-get wrapper
+# (customization/falco-site-config/ubuntu-base). Build and push its tag on the build host before a bake.
+apiVersion: imageconfiguration.vmware.com/v1alpha1
+kind: Image
+metadata:
+  name: ubuntu-2404-amd64-v${KUBERNETES_VERSION}---${VMWARE_VERSION}
+spec:
+  osSpec: {name: ubuntu, version: "24.04", image: "localhost:5000/ubuntu-falco-base:24.04-1"}
+  kubernetesSpec:
+    image: projects.packages.broadcom.com/vsphere/iaas/kubernetes-release/${KUBERNETES_VERSION}/kubernetes-distribution-image:v${KUBERNETES_VERSION}_${VMWARE_VERSION}
+  diskSize: 45Gi
+  repositorySpec:
+    debs:
+      - {name: falco, url: "https://download.falco.org/packages/deb", gpgKey: "https://falco.org/repo/falcosecurity-packages.asc", suites: [stable], components: [main]}
+  packages:
+    present: [{name: falco}]
+  services:
+    - {name: falco-modern-bpf.service, status: enabled}   # the .service suffix is required
+    - {name: vks-sysctl-apply.service, status: enabled}   # re-applies the kernel tuning after /etc/sysctl.conf

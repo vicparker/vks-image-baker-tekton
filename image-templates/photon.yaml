@@ -1,0 +1,15 @@
+apiVersion: imageconfiguration.vmware.com/v1alpha1
+kind: Image
+metadata:
+  name: photon-5-amd64-v${KUBERNETES_VERSION}---${VMWARE_VERSION}
+spec:
+  osSpec: {name: photon, version: "5", image: "photon:5.0"}
+  kubernetesSpec:
+    image: projects.packages.broadcom.com/vsphere/iaas/kubernetes-release/${KUBERNETES_VERSION}/kubernetes-distribution-image:v${KUBERNETES_VERSION}_${VMWARE_VERSION}
+  diskSize: 45Gi
+  repositorySpec:
+    repomds:
+      - {name: Photon Base, baseURL: "https://packages.broadcom.com/photon/5.0/photon_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: Photon Release, baseURL: "https://packages.broadcom.com/photon/5.0/photon_release_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: Photon Updates, baseURL: "https://packages.broadcom.com/photon/5.0/photon_updates_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
+      - {name: Photon Extras, baseURL: "https://packages.broadcom.com/photon/5.0/photon_extras_5.0_x86_64/", enabled: true, sslVerify: true, priority: 1}
